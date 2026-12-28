@@ -43,9 +43,12 @@ jobs:
         env:
           SERVICE_KEY: ${{ secrets.TWINGATE_SERVICE_KEY }}
           BINARY_REPO_TOKEN: ${{ secrets.BINARY_REPO_TOKEN }}
-          BINARY_REPO: ${{ vars.BINARY_REPO }}
-          BINARY_BLOB: ${{ vars.BINARY_BLOB }}
-          RESOURCE_URL: ${{ vars.RESOURCE_URL }}
+          # secrets first, vars as a fallback: a Copilot cloud sandbox is
+          # served only secrets, and only from the Agents store, while an
+          # Actions run on this repo still has these as plain variables.
+          BINARY_REPO: ${{ secrets.BINARY_REPO || vars.BINARY_REPO }}
+          BINARY_BLOB: ${{ secrets.BINARY_BLOB || vars.BINARY_BLOB }}
+          RESOURCE_URL: ${{ secrets.RESOURCE_URL || vars.RESOURCE_URL }}
           PROXY_PORT: '3128'
           SOCKS_PORT: '1080'
         run: |
