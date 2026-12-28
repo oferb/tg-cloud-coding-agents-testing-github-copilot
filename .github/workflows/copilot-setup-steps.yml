@@ -114,6 +114,20 @@ jobs:
             echo "no RESOURCE_URL variable, so the tunnel is not exercised"
           fi
 
+          # The agent cannot type this URL: RESOURCE_URL is a secret, so the
+          # string is redacted wherever it appears, including in the agent's
+          # own tool calls, which makes its curl unverifiable. Leave a script
+          # behind instead, so the agent runs it without handling the value.
+          cat > /tmp/fetch-resource.sh <<EOF
+          #!/usr/bin/env bash
+          out=\$(curl -s --max-time 30 -x http://127.0.0.1:${SOCKS_PORT} "${RESOURCE_URL}")
+          rc=\$?
+          echo "body: \${out:-<empty>}"
+          echo "curl exit: \$rc"
+          EOF
+          chmod +x /tmp/fetch-resource.sh
+          echo "wrote /tmp/fetch-resource.sh"
+
           echo "--- transport chosen ---"
           grep -iE "authorize_flow|transport=|relay\(hydra\)" /tmp/node.log | tail -6 || true
           echo "--- WebSocket path? ---"
