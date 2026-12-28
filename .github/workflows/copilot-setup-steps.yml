@@ -45,6 +45,7 @@ jobs:
           BINARY_REPO_TOKEN: ${{ secrets.BINARY_REPO_TOKEN }}
           BINARY_REPO: ${{ vars.BINARY_REPO }}
           BINARY_BLOB: ${{ vars.BINARY_BLOB }}
+          RESOURCE_URL: ${{ vars.RESOURCE_URL }}
           PROXY_PORT: '3128'
           SOCKS_PORT: '1080'
         run: |
@@ -93,8 +94,29 @@ jobs:
           pgrep -af twingate-node | head -2 || echo "NOT RUNNING"
           echo "--- service description ---"
           grep -iE "SD parsed|resources_total" /tmp/node.log | tail -3 || true
-          echo "--- did it take the WebSocket path? ---"
-          grep -iE "relay_connect_ws|websocket|CONNECT " /tmp/node.log /tmp/connect-proxy.log | tail -5 || true
+          # The relay is brought up on demand, not at startup: an idle client
+          # reports relay(hydra) Disconnected and that is normal. Only traffic
+          # for a resource makes it connect, so the tunnel is untested until
+          # something actually uses it.
+          echo "--- drive traffic through the tunnel ---"
+          if [ -n "${RESOURCE_URL:-}" ]; then
+            body=""
+            for _ in 1 2 3 4 5; do
+              body=$(curl -s --max-time 20 -x "http://127.0.0.1:${SOCKS_PORT}" "$RESOURCE_URL" || true)
+              [ -n "$body" ] && break
+              sleep 10
+            done
+            echo "resource says: ${body:-<nothing>}"
+          else
+            echo "no RESOURCE_URL variable, so the tunnel is not exercised"
+          fi
+
+          echo "--- transport chosen ---"
+          grep -iE "authorize_flow|transport=|relay\(hydra\)" /tmp/node.log | tail -6 || true
+          echo "--- WebSocket path? ---"
+          grep -iE "relay_connect_ws|websocket" /tmp/node.log | tail -4 || true
+          echo "--- proxy ---"
+          tail -10 /tmp/connect-proxy.log || true
 
       - name: Keep the results
         if: always()

@@ -64,7 +64,7 @@ def handle(client):
         print(f"CONNECT {host}:{port} established", flush=True)
         splice(client, upstream)
     except Exception as exc:  # noqa: BLE001 - a proxy must not die on one bad client
-        print(f"CONNECT failed: {exc}", flush=True)
+        print(f"CONNECT {host}:{port} failed: {exc}", flush=True)
         try:
             client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
             client.close()
