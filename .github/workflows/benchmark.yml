@@ -1,0 +1,72 @@
+# 50 MiB through the tunnel, five times, from a runner that is not the
+# two-vCPU box the earlier figure was taken on. Dispatch only: it costs a
+# couple of minutes and should not run on every push.
+name: benchmark
+
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 50 MiB through the tunnel, five runs
+        env:
+          SERVICE_KEY: ${{ secrets.TWINGATE_SERVICE_KEY }}
+          BINARY_REPO_TOKEN: ${{ secrets.BINARY_REPO_TOKEN }}
+          BINARY_REPO: ${{ vars.BINARY_REPO }}
+          BINARY_BLOB: ${{ vars.BINARY_BLOB }}
+          RESOURCE_URL: ${{ vars.RESOURCE_URL }}
+          PROXY_PORT: '3128'
+          SOCKS_PORT: '1080'
+        run: |
+          set -euo pipefail
+          if [ -z "${SERVICE_KEY:-}" ] || [ -z "${BINARY_REPO_TOKEN:-}" ] \
+             || [ -z "${BINARY_REPO:-}" ] || [ -z "${RESOURCE_URL:-}" ]; then
+            echo "benchmark inert: secrets or variables missing."
+            exit 0
+          fi
+
+          echo "--- the box this runs on ---"
+          echo "cores: $(nproc)"
+          grep -m1 "model name" /proc/cpuinfo | sed 's/^/cpu: /' || true
+          free -m | awk '/Mem:/ {print "mem: " $2 " MB"}'
+
+          curl -fsSL --max-time 180 \
+            -H "Authorization: Bearer $BINARY_REPO_TOKEN" \
+            -H "Accept: application/vnd.github.raw" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${BINARY_REPO}/git/blobs/${BINARY_BLOB}" \
+            -o /tmp/twingate-node
+          chmod +x /tmp/twingate-node
+          printf '%s' "$SERVICE_KEY" > /tmp/sk.json
+          chmod 600 /tmp/sk.json
+
+          setsid nohup python3 connect_proxy.py "$PROXY_PORT" > /tmp/connect-proxy.log 2>&1 &
+          sleep 2
+          CA="${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}"
+          setsid nohup /tmp/twingate-node -m headless_client \
+            --service-key /tmp/sk.json \
+            --ca-path "$CA" \
+            -c "{\"sdwan\":{\"http_proxy\":\"http://127.0.0.1:${PROXY_PORT}\",\"user_space_networking\":{\"port\":${SOCKS_PORT}}}}" \
+            --log-level 7 --log-level-console 7 > /tmp/node.log 2>&1 &
+          sleep 30
+
+          # Warm the tunnel: the relay is brought up on first use, so an
+          # unwarmed first run would measure relay setup, not transfer.
+          curl -s --max-time 30 -x "http://127.0.0.1:${SOCKS_PORT}" "$RESOURCE_URL" >/dev/null || true
+
+          BLOB="${RESOURCE_URL%/}/50mib"
+          echo "--- 50 MiB x 5 from $BLOB ---"
+          for i in 1 2 3 4 5; do
+            out=$(curl -s -o /dev/null --max-time 300 \
+                   -x "http://127.0.0.1:${SOCKS_PORT}" \
+                   -w "%{size_download} %{time_total} %{speed_download}" "$BLOB" || echo "FAILED")
+            echo "run $i: $out"
+          done
+          echo "--- format: bytes seconds bytes/sec ---"
+
+          echo "--- transport used ---"
+          grep -iE "relay_connect_ws|transport=" /tmp/node.log | tail -3 || true
