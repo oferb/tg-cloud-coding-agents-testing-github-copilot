@@ -1,0 +1,96 @@
+# Runs in the coding agent's environment BEFORE the egress firewall is applied.
+# The job MUST be named copilot-setup-steps for the agent to pick it up.
+#
+# Phase 1 always runs: baseline network characterisation, pre-firewall.
+# Phase 2 runs only once the secrets exist, and is inert until then.
+#
+# Phase 2 is not the same configuration that works in other sandboxes, and the
+# difference is the point of this repository. Elsewhere the sandbox publishes an
+# explicit proxy in the environment and the client is told "use the environment".
+# Here interception is transparent and no proxy variable exists, so that setting
+# finds nothing, and the client falls back to a direct connection to the relay's
+# data port -- which cannot work, because only 443 leaves this sandbox and only
+# through the interceptor.
+#
+# So we give the client a proxy of our own: a local CONNECT proxy that simply
+# opens a TCP connection. That is enough to put the client on its WebSocket
+# transport, which rides 443 and survives interception.
+name: copilot-setup-steps
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+      - probe.sh
+      - connect_proxy.py
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Phase 1 - baseline probe, before the firewall
+        run: |
+          chmod +x probe.sh
+          ./probe.sh setup-steps-BEFORE-firewall 2>&1 | tee /tmp/probe-before.txt
+
+      # Gated in the shell, not in an "if:": the secrets context is not
+      # dependably available to a step-level condition, and a silently skipped
+      # step looks identical to one that ran and found nothing.
+      - name: Phase 2 - client over a local CONNECT proxy
+        env:
+          SERVICE_KEY: ${{ secrets.TWINGATE_SERVICE_KEY }}
+          CLIENT_BINARY_URL: ${{ secrets.CLIENT_BINARY_URL }}
+          PROXY_PORT: '3128'
+          SOCKS_PORT: '1080'
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SERVICE_KEY:-}" ] || [ -z "${CLIENT_BINARY_URL:-}" ]; then
+            echo "Phase 2 inert: set the TWINGATE_SERVICE_KEY and CLIENT_BINARY_URL secrets to enable it."
+            exit 0
+          fi
+
+          # The binary is fetched rather than committed: this repository is
+          # public and the client build is not ours to publish.
+          curl -fsSL "$CLIENT_BINARY_URL" -o /tmp/twingate-node
+          chmod +x /tmp/twingate-node
+          printf '%s' "$SERVICE_KEY" > /tmp/sk.json
+          chmod 600 /tmp/sk.json
+
+          setsid nohup python3 connect_proxy.py "$PROXY_PORT" > /tmp/connect-proxy.log 2>&1 &
+          sleep 2
+          grep -q listening /tmp/connect-proxy.log || { cat /tmp/connect-proxy.log; exit 1; }
+
+          # --ca-path: the sandbox mints its own leaf for every host, so the
+          # client has to trust the interceptor. NODE_EXTRA_CA_CERTS is where
+          # this sandbox publishes that root.
+          CA="${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}"
+          echo "using CA: $CA"
+
+          setsid nohup /tmp/twingate-node -m headless_client \
+            --service-key /tmp/sk.json \
+            --ca-path "$CA" \
+            -c "{\"sdwan\":{\"http_proxy\":\"http://127.0.0.1:${PROXY_PORT}\",\"user_space_networking\":{\"port\":${SOCKS_PORT}}}}" \
+            --log-level 7 --log-level-console 7 > /tmp/node.log 2>&1 &
+          sleep 35
+
+          echo "--- is it running? ---"
+          pgrep -af twingate-node | head -2 || echo "NOT RUNNING"
+          echo "--- service description ---"
+          grep -iE "SD parsed|resources_total" /tmp/node.log | tail -3 || true
+          echo "--- did it take the WebSocket path? ---"
+          grep -iE "relay_connect_ws|websocket|CONNECT " /tmp/node.log /tmp/connect-proxy.log | tail -5 || true
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-probe-results
+          path: |
+            /tmp/probe-*.txt
+            /tmp/node.log
+            /tmp/connect-proxy.log
+          if-no-files-found: warn
