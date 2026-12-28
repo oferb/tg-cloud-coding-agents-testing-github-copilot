@@ -42,21 +42,33 @@ jobs:
       - name: Phase 2 - client over a local CONNECT proxy
         env:
           SERVICE_KEY: ${{ secrets.TWINGATE_SERVICE_KEY }}
-          CLIENT_BINARY_URL: ${{ secrets.CLIENT_BINARY_URL }}
+          BINARY_REPO_TOKEN: ${{ secrets.BINARY_REPO_TOKEN }}
+          BINARY_REPO: ${{ vars.BINARY_REPO }}
+          BINARY_BLOB: ${{ vars.BINARY_BLOB }}
           PROXY_PORT: '3128'
           SOCKS_PORT: '1080'
         run: |
           set -euo pipefail
 
-          if [ -z "${SERVICE_KEY:-}" ] || [ -z "${CLIENT_BINARY_URL:-}" ]; then
-            echo "Phase 2 inert: set the TWINGATE_SERVICE_KEY and CLIENT_BINARY_URL secrets to enable it."
+          if [ -z "${SERVICE_KEY:-}" ] || [ -z "${BINARY_REPO_TOKEN:-}" ] \
+             || [ -z "${BINARY_REPO:-}" ] || [ -z "${BINARY_BLOB:-}" ]; then
+            echo "Phase 2 inert: needs the TWINGATE_SERVICE_KEY and BINARY_REPO_TOKEN"
+            echo "secrets, and the BINARY_REPO and BINARY_BLOB variables."
             exit 0
           fi
 
-          # The binary is fetched rather than committed: this repository is
-          # public and the client build is not ours to publish.
-          curl -fsSL "$CLIENT_BINARY_URL" -o /tmp/twingate-node
+          # The client is fetched, never committed: this repository is public and
+          # the build is not ours to publish. The git blob API serves raw bytes up
+          # to 100 MB with a token, so there is nothing to host and no signed URL
+          # to expire halfway through a run.
+          curl -fsSL --max-time 180 \
+            -H "Authorization: Bearer $BINARY_REPO_TOKEN" \
+            -H "Accept: application/vnd.github.raw" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${BINARY_REPO}/git/blobs/${BINARY_BLOB}" \
+            -o /tmp/twingate-node
           chmod +x /tmp/twingate-node
+          file /tmp/twingate-node | grep -q ELF || { echo "not an ELF binary"; exit 1; }
           printf '%s' "$SERVICE_KEY" > /tmp/sk.json
           chmod 600 /tmp/sk.json
 
