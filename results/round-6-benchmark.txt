@@ -1,0 +1,19 @@
+=== box ===
+cores: 4
+model name	: INTEL(R) XEON(R) PLATINUM 8573C
+mem: 15982 MB
+=== client ===
+twingate-node processes: 1
+=== warm-up ===
+body: twingate-codex-test-ok
+curl exit: 0
+=== 50 MiB x 5 ===
+run 1: 52428800 1.196969 43801301
+run 2: 52428800 0.900809 58201905
+run 3: 52428800 0.988345 53047063
+run 4: 52428800 1.038682 50476276
+run 5: 52428800 0.925479 56650448
+(format: bytes seconds bytes-per-sec)
+=== transport, counts only ===
+relay_connect_ws lines: 16
+relay_hydra lines: 10
